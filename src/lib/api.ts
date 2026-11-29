@@ -39,7 +39,6 @@ function pollNativeJob(
   jobId: string,
   onProgress: (event: DownloadJobEvent) => void
 ): Promise<DownloadJobEvent> {
-  if (isNative) return pollNativeJob(jobId, onProgress);
   return new Promise((resolve, reject) => {
     let failures = 0;
 
@@ -162,6 +161,7 @@ export function waitForJobCompletion(
   jobId: string,
   onProgress: (event: DownloadJobEvent) => void
 ): Promise<DownloadJobEvent> {
+  if (isNative) return pollNativeJob(jobId, onProgress);
   return new Promise((resolve, reject) => {
     const source = new EventSource(`/api/download/${encodeURIComponent(jobId)}/events`);
 
