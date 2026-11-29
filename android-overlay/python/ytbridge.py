@@ -574,6 +574,94 @@ def _base_opts(timeout):
     return opts
 
 
+def _mvhd_seconds(buf):
+    """Read the movie duration from an MP4 'mvhd' box inside buf (0 if absent/fragmented)."""
+    i = buf.find(b"mvhd")
+    if i < 0 or i + 36 > len(buf):
+        return 0.0
+    start = i + 4
+    version = buf[start]
+    if version == 1:
+        timescale = int.from_bytes(buf[start + 20:start + 24], "big")
+        duration = int.from_bytes(buf[start + 24:start + 32], "big")
+    else:
+        timescale = int.from_bytes(buf[start + 12:start + 16], "big")
+        duration = int.from_bytes(buf[start + 16:start + 20], "big")
+    if timescale <= 0 or duration <= 0:
+        return 0.0
+    return duration / timescale
+
+
+def _ranged_read(url, start, end, extra_headers=None):
+    headers = {"User-Agent": UA, "Range": f"bytes={start}-{end}"}
+    headers.update(extra_headers or {})
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        partial = resp.status == 206
+        content_range = resp.headers.get("Content-Range") or ""
+        limit = (end - start + 1) if partial else 8 * 1024 * 1024
+        return resp.read(limit), partial, content_range
+
+
+def _probe_mp4_duration(url, extra_headers=None):
+    """Find an MP4's length from its header (or trailer) with at most two small requests."""
+    try:
+        head, partial, content_range = _ranged_read(url, 0, 1024 * 1024 - 1, extra_headers)
+        seconds = _mvhd_seconds(head)
+        if seconds > 0 or not partial:
+            return seconds
+        m = re.search(r"/(\d+)$", content_range)
+        total = int(m.group(1)) if m else 0
+        if total > 1024 * 1024:
+            tail_start = max(0, total - 2 * 1024 * 1024)
+            tail, _, _ = _ranged_read(url, tail_start, total - 1, extra_headers)
+            return _mvhd_seconds(tail)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _parse_duration_string(text):
+    if not isinstance(text, str):
+        return 0.0
+    parts = text.strip().split(":")
+    try:
+        nums = [float(p) for p in parts]
+    except ValueError:
+        return 0.0
+    total = 0.0
+    for n in nums:
+        total = total * 60 + n
+    return total
+
+
+def _find_duration(info):
+    """yt-dlp sometimes returns no duration (e.g. some Instagram reels): work it out ourselves."""
+    d = info.get("duration")
+    if isinstance(d, (int, float)) and d > 0:
+        return float(d)
+    d = _parse_duration_string(info.get("duration_string"))
+    if d > 0:
+        return d
+    candidates = []
+    for f in info.get("formats") or []:
+        url = f.get("url")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            continue
+        if f.get("protocol") not in (None, "http", "https"):
+            continue
+        has_video = f.get("vcodec") not in (None, "none")
+        candidates.append((0 if has_video else 1, url, f.get("http_headers")))
+    if isinstance(info.get("url"), str) and info["url"].startswith(("http://", "https://")):
+        candidates.append((0, info["url"], info.get("http_headers")))
+    candidates.sort(key=lambda c: c[0])
+    for _, url, headers in candidates[:2]:
+        d = _probe_mp4_duration(url, headers if isinstance(headers, dict) else None)
+        if d > 0:
+            return d
+    return 0.0
+
+
 def inspect(args):
     url = _validate_url(args.get("url"))
     _sweep_thumbs()
@@ -593,6 +681,9 @@ def inspect(args):
     if not isinstance(info, dict):
         raise BridgeError("This URL does not contain a supported downloadable video.")
 
+    duration = _find_duration(info)
+    if duration > 0:
+        info["duration"] = duration  # also improves the size estimates below
     platform = detect_platform(info.get("webpage_url") or url)
     raw_thumb = info.get("thumbnail") if isinstance(info.get("thumbnail"), str) else None
     return {
@@ -601,7 +692,7 @@ def inspect(args):
         "title": sanitize_filename(info.get("title") or f"{platform} reel", f"{platform}_reel"),
         "author": str(info.get("uploader") or info.get("channel") or info.get("creator") or info.get("uploader_id") or "Creator")[:64],
         "platform": platform,
-        "durationSec": max(0, round(info["duration"])) if isinstance(info.get("duration"), (int, float)) else 0,
+        "durationSec": max(0, round(duration)),
         "width": info.get("width") if isinstance(info.get("width"), int) else None,
         "height": info.get("height") if isinstance(info.get("height"), int) else None,
         "thumbnailPath": _download_thumbnail(raw_thumb),
