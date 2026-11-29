@@ -1,0 +1,5 @@
+{
+  "name": "ReelVault",
+  "description": "Social media reel downloader that saves high-quality videos directly to your local storage gallery, supports batch downloads into custom folders, per-clip quality and format selection, disk folder export, and an auto-updating download engine.",
+  "requestFramePermissions": []
+}
